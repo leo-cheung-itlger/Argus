@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::DiskCounter;
+use super::daily::DATA_UNIT_BYTES;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,8 +124,11 @@ pub(super) fn health(data: &[u8], version: Option<NvmeVersion>) -> Option<NvmeHe
         remaining_life_percent: 100u8.saturating_sub(data[5]),
         data_units_read: units_read,
         data_units_written: units_written,
-        host_read_bytes: units_read.0.checked_mul(512_000).map(DiskCounter),
-        host_written_bytes: units_written.0.checked_mul(512_000).map(DiskCounter),
+        host_read_bytes: units_read.0.checked_mul(DATA_UNIT_BYTES).map(DiskCounter),
+        host_written_bytes: units_written
+            .0
+            .checked_mul(DATA_UNIT_BYTES)
+            .map(DiskCounter),
         host_read_commands: counter(64),
         host_write_commands: counter(80),
         controller_busy_minutes: counter(96),

@@ -2,6 +2,7 @@
 
 mod ata;
 mod ata_health;
+pub mod daily;
 #[cfg(windows)]
 mod io;
 mod legacy;
@@ -230,6 +231,23 @@ pub fn query_privileged(index: u32) -> DiskDetails {
 }
 
 impl DiskDetails {
+    /// Reuse an existing controller log without retaining the identity strings.
+    /// Only use this for a known unique controller. A device-scoped fallback
+    /// or missing identity cannot establish a controller baseline.
+    pub fn nvme_host_sample(&self) -> Option<daily::Sample> {
+        let identity = self.nvme_identity.as_ref()?;
+        let health = self.nvme_health.as_ref()?;
+        daily::Sample::new(
+            self.index,
+            identity.model.as_deref()?,
+            identity.serial_number.as_deref()?,
+            &health.scope,
+            self.queried_at,
+            health.data_units_read.0,
+            health.data_units_written.0,
+        )
+    }
+
     /// Decode existing attributes without querying hardware or changing the service protocol.
     pub fn refresh_ata_health(&mut self) {
         self.ata_health = ata_health::decode(self);
@@ -250,6 +268,46 @@ impl DiskDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daily_usage_uses_the_decoded_controller_counters_even_when_lifetime_bytes_overflow() {
+        let mut identify = [0; 4096];
+        identify[4..8].copy_from_slice(b"TEST");
+        identify[24..31].copy_from_slice(b"Contoso");
+        let mut details = DiskDetails {
+            queried_at: 10,
+            nvme_identity: nvme::identify(&identify),
+            ..Default::default()
+        };
+        assert!(details.nvme_host_sample().is_none());
+
+        let mut log = [0; 512];
+        log[32..48].copy_from_slice(&(u128::MAX - 1).to_le_bytes());
+        log[48..64].copy_from_slice(&10u128.to_le_bytes());
+        details.nvme_health = nvme::health(&log, None);
+        let mut tracker = daily::Tracker::default();
+        assert_eq!(
+            tracker.observe(details.nvme_host_sample().unwrap(), 10..20),
+            daily::Usage::NoBaseline
+        );
+
+        details.queried_at = 20;
+        log[32..48].copy_from_slice(&u128::MAX.to_le_bytes());
+        log[48..64].copy_from_slice(&13u128.to_le_bytes());
+        details.nvme_health = nvme::health(&log, None);
+        assert_eq!(
+            tracker.observe(details.nvme_host_sample().unwrap(), 20..30),
+            daily::Usage::CompleteDay(daily::Interval {
+                start_ms: 10,
+                end_ms: 20,
+                read_bytes: 512_000,
+                written_bytes: 1_536_000,
+            })
+        );
+
+        details.nvme_health.as_mut().unwrap().scope = "device".into();
+        assert!(details.nvme_host_sample().is_none());
+    }
 
     #[test]
     fn counters_remain_exact_in_json_values() {
