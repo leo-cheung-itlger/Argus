@@ -15,6 +15,7 @@
 | `disk_details.rs` | 返回结构与查询入口：`query` 只做本地读取，`query_privileged` 另加特权服务的固定查询 |
 | `io.rs` | 以零访问权限句柄执行本地查询：存储属性、NVMe 协议查询与 PCIe 链路 |
 | `nvme.rs` | 解析 NVMe Identify Controller 与健康日志（02h） |
+| `daily.rs` | 根据已有的 NVMe 控制器样本计算主机每日读写增量 |
 | `pcie.rs` | 读取匹配的磁盘控制器的 PnP 链路属性（不读取 PCI 寄存器），并给出磁盘控制器的驱动服务名 |
 | `legacy.rs` | 固定的只读健康查询：Windows 故障预测，以及 ATA、SAT 与 SCSI 命令 |
 | `ata.rs` | 解析 ATA IDENTIFY 与 SMART 扇区，厂商的原始字节按原样保留 |
@@ -73,6 +74,16 @@ NVMe 使用标准 Identify Controller 和健康日志，覆盖开放该接口的
 寿命估计取 `max(0, 100 - percentageUsed)`，与严重警告无关。严重警告以原始字节返回（`criticalWarning`），保留较新修订定义的位。界面逐位列出已置位的警告，尚未定义的位显示为“其他严重警告”，与寿命估计分开显示。
 
 接口依据见 [Windows NVMe 查询](https://learn.microsoft.com/en-us/windows/win32/fileio/working-with-nvme-devices)、[NVMe 健康日志字段](https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_health_info_log)与 [NVMe 控制器身份](https://learn.microsoft.com/en-us/windows/win32/api/nvme/ns-nvme-nvme_identify_controller_data)。
+
+## NVMe 主机每日读写增量
+
+`DiskDetails::nvme_host_sample` 从已有的控制器级健康日志提取累计读写计数，沿用查询开始时间。缺少型号、序列号或有效时间戳时，接口不返回样本。型号和序列号经哈希生成仅在当前进程内有效的标识，样本不保留序列号原文。
+
+调用方为每个控制器维护一个 `daily::Tracker`，同一控制器只选一个命名空间。调用 `observe` 时传入样本所在本地自然日的起止时间，单位为 Unix 毫秒。模块只在内存中计算，不触发设备查询或写入历史记录。
+
+只有两次查询恰好落在相邻两个本地零点，结果才覆盖完整自然日。日内结果从当天首个有效样本累计，后一次结果替代前一次。若休眠期间错过零点，跨日增量单独保留实际起止时间，不分摊到各天。
+
+控制器标识或物理盘号变化、计数回退或累计计数为零时，需重新建立基线。重复或乱序的样本不改变基线。读写计数先分别求差，再换算为字节。换算溢出时不返回读写量。
 
 ## ATA 与 SCSI 查询
 
